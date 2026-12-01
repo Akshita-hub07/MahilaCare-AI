@@ -83,6 +83,8 @@ export class LocalAIProvider extends BaseLLMProvider {
 
     const isBrowser = typeof window !== 'undefined';
     const origin = isBrowser && window.location?.origin ? window.location.origin : '';
+    const hostname = isBrowser && window.location?.hostname ? window.location.hostname : '';
+    const isLocalHost = !isBrowser || hostname === 'localhost' || hostname === '127.0.0.1';
     const primaryEndpoint = origin ? `${origin}/api/chat` : '/api/chat';
     const requestId = `req_cloud_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
@@ -104,118 +106,104 @@ export class LocalAIProvider extends BaseLLMProvider {
       max_tokens: maxTokens || 800
     };
 
-    let response;
+    const tryFetchJson = async (url, reqHeaders, bodyObj, timeoutMs) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify(bodyObj),
+          signal: controller.signal
+        });
+        const contentType = res.headers?.get('content-type') || '';
+        const textBody = await res.text().catch(() => '');
+        let json = null;
+        if (contentType.includes('application/json') || textBody.trim().startsWith('{')) {
+          try {
+            json = JSON.parse(textBody);
+          } catch {
+            json = null;
+          }
+        }
+        return { ok: res.ok && Boolean(json), status: res.status, json, textBody };
+      } catch (err) {
+        return { ok: false, status: err?.name === 'AbortError' ? 504 : undefined, json: null, textBody: err?.message || 'network_error' };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let result = null;
     let usedEndpoint = primaryEndpoint;
 
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 20000);
-
-      // Attempt 1: Call Vercel Serverless Endpoint (/api/chat) if in Browser or origin available
-      if (isBrowser || origin) {
-        try {
-          response = await fetch(primaryEndpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(requestBodyOpenAI),
-            signal: controller.signal
-          });
-        } catch (primaryErr) {
-          console.warn('[MahilaCare AI Engine] Serverless /api/chat fetch failed, trying direct endpoint...', primaryErr);
-        }
+      // Attempt 1: Call Deployed Backend / Serverless Proxy (/api/chat) when running in browser
+      if (isBrowser && origin) {
+        result = await tryFetchJson(primaryEndpoint, headers, requestBodyOpenAI, 22000);
       }
 
-      clearTimeout(timeoutId);
+      const missingServerKey = result?.json?.code === 'MISSING_API_KEY';
 
-      // Attempt 2: Direct Ollama Cloud Endpoint Fallback
-      if (!response || !response.ok) {
+      // Attempt 2 & 3: Direct Ollama Cloud Fallback (when in Node CLI, static host without /api/chat, or client key configured)
+      if (!result?.ok && (!missingServerKey || this.apiKey)) {
         const cloudFallbackEndpoint = `${this.baseUrl}/v1/chat/completions`;
-        console.warn(`[MahilaCare AI Engine] Serverless /api/chat status=${response?.status || 'network_error'}, trying direct Ollama Cloud endpoint: ${cloudFallbackEndpoint}`);
+        console.warn(`[MahilaCare AI Engine] /api/chat status=${result?.status || 'skipped'}, trying Ollama Cloud: ${cloudFallbackEndpoint}`);
         usedEndpoint = cloudFallbackEndpoint;
-
-        try {
-          const fallbackController = new AbortController();
-          const fallbackTimeout = setTimeout(() => fallbackController.abort(), 5000);
-          response = await fetch(cloudFallbackEndpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(requestBodyOpenAI),
-            signal: fallbackController.signal
-          });
-          clearTimeout(fallbackTimeout);
-        } catch (fallbackErr) {
-          console.warn('[MahilaCare AI Engine] Direct Cloud endpoint fetch error:', fallbackErr.message);
-        }
+        result = await tryFetchJson(cloudFallbackEndpoint, headers, requestBodyOpenAI, 8000);
       }
 
-      // Attempt 3: Native Ollama Cloud Endpoint (/api/chat on cloud host)
-      if (!response || !response.ok) {
+      if (!result?.ok && (!missingServerKey || this.apiKey)) {
         const nativeEndpoint = `${this.baseUrl}/api/chat`;
         usedEndpoint = nativeEndpoint;
-
-        const requestBodyNative = {
-          model: this.model,
-          messages,
-          stream: false,
-          options: { temperature: temperature || 0.3, num_predict: maxTokens || 800 }
-        };
-
-        try {
-          const nativeController = new AbortController();
-          const nativeTimeout = setTimeout(() => nativeController.abort(), 5000);
-          response = await fetch(nativeEndpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(requestBodyNative),
-            signal: nativeController.signal
-          });
-          clearTimeout(nativeTimeout);
-        } catch (nativeErr) {
-          console.warn('[MahilaCare AI Engine] Native Cloud endpoint fetch error:', nativeErr.message);
-        }
+        result = await tryFetchJson(
+          nativeEndpoint,
+          headers,
+          {
+            model: this.model,
+            messages,
+            stream: false,
+            options: { temperature: temperature || 0.3, num_predict: maxTokens || 800 }
+          },
+          8000
+        );
       }
 
-      // Attempt 4: Local Dev Engine Fallback (http://localhost:11434/api/chat)
-      if (!response || response.status === 401 || response.status === 403 || !response.ok) {
-        const cloudStatus = response?.status;
-        const errorText = response ? await response.text().catch(() => '') : '';
-        console.error(`[MahilaCare AI Engine DIAGNOSTIC] Serverless/Cloud Status: ${cloudStatus || 'FAILED'} | Endpoint: ${usedEndpoint} | Details: ${errorText || 'No response'}`);
-
-        // Try local Ollama server if running on port 11434
+      // Attempt 4: Local Ollama Fallback (only in Node CLI or local dev browser)
+      if (!result?.ok && isLocalHost) {
         const localFallbackEndpoint = 'http://localhost:11434/api/chat';
-        try {
-          console.log(`[MahilaCare AI Engine] Attempting local Qwen fallback engine at ${localFallbackEndpoint}...`);
-          const localRes = await fetch(localFallbackEndpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: this.model,
-              messages,
-              stream: false,
-              options: { temperature: temperature || 0.3, num_predict: maxTokens || 800 }
-            })
-          });
-
-          if (localRes.ok) {
-            response = localRes;
-            usedEndpoint = localFallbackEndpoint;
-          }
-        } catch (localErr) {
-          console.warn('[MahilaCare AI Engine] Local fallback engine not available:', localErr.message);
+        console.warn(`[MahilaCare AI Engine] Cloud status=${result?.status || 'FAILED'} (${usedEndpoint}), trying local fallback ${localFallbackEndpoint}`);
+        const localResult = await tryFetchJson(
+          localFallbackEndpoint,
+          { 'Content-Type': 'application/json' },
+          {
+            model: this.model,
+            messages,
+            stream: false,
+            options: { temperature: temperature || 0.3, num_predict: maxTokens || 800 }
+          },
+          5000
+        );
+        if (localResult.ok) {
+          result = localResult;
+          usedEndpoint = localFallbackEndpoint;
         }
       }
 
-      if (!response || !response.ok) {
-        const finalErrorText = response ? await response.text().catch(() => '') : 'No response';
-        console.error(`[MahilaCare AI Engine FINAL ERROR] HTTP error status=${response?.status} endpoint=${usedEndpoint} body=${finalErrorText}`);
+      if (!result?.ok) {
+        console.error(`[MahilaCare AI Engine FINAL ERROR] status=${result?.status} endpoint=${usedEndpoint} body=${result?.textBody || 'No response'}`);
+        const friendlyError =
+          result?.json?.code === 'MISSING_API_KEY'
+            ? 'MahilaCare AI server is missing OLLAMA_API_KEY. Please configure OLLAMA_API_KEY in your deployment environment variables.'
+            : 'MahilaCare AI is temporarily unavailable. Please try again shortly.';
         return {
           error: true,
-          errorMessage: 'MahilaCare AI is temporarily unavailable. Please try again shortly.',
-          status: response?.status
+          errorMessage: friendlyError,
+          status: result?.status
         };
       }
 
-      const data = await response.json();
+      const data = result.json;
       console.log(`[MahilaCare AI Engine] END requestId=${requestId} status=200 endpoint=${usedEndpoint}`);
 
       const rawText = data?.choices?.[0]?.message?.content?.trim() || data?.message?.content?.trim() || (typeof data?.response === 'string' ? data.response.trim() : (typeof data?.text === 'string' ? data.text.trim() : null));

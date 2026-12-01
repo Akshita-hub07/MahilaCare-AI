@@ -7,21 +7,23 @@
  * - Provider action buttons ("Book on Uber", "Book on Ola", "Book on Rapido") hand off directly to official apps/web.
  */
 
+const safeEnv = typeof process !== 'undefined' && process.env ? process.env : {};
+
 export const providerConfigs = {
   uber: {
     name: 'Uber',
-    hasCredentials: Boolean(process.env.UBER_CLIENT_ID && process.env.UBER_CLIENT_SECRET),
-    baseUrl: process.env.UBER_API_BASE || 'https://api.uber.com/v1.2'
+    hasCredentials: Boolean(safeEnv.UBER_CLIENT_ID && safeEnv.UBER_CLIENT_SECRET),
+    baseUrl: safeEnv.UBER_API_BASE || 'https://api.uber.com/v1.2'
   },
   ola: {
     name: 'Ola Cabs',
-    hasCredentials: Boolean(process.env.OLA_API_KEY),
-    baseUrl: process.env.OLA_API_BASE || 'https://devapi.olacabs.com/v1'
+    hasCredentials: Boolean(safeEnv.OLA_API_KEY),
+    baseUrl: safeEnv.OLA_API_BASE || 'https://devapi.olacabs.com/v1'
   },
   rapido: {
     name: 'Rapido',
-    hasCredentials: Boolean(process.env.RAPIDO_API_KEY),
-    baseUrl: process.env.RAPIDO_API_BASE || 'https://api.rapido.bike/v1'
+    hasCredentials: Boolean(safeEnv.RAPIDO_API_KEY),
+    baseUrl: safeEnv.RAPIDO_API_BASE || 'https://api.rapido.bike/v1'
   }
 };
 

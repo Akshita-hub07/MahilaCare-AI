@@ -33,7 +33,28 @@ export const googleMapsService = {
    */
   fetchNearbyHealthcareFacilities: async (lat = 12.9716, lng = 77.5946, radiusKm = '10 km', userPreferences = {}) => {
     try {
-      const result = await searchGooglePlacesNearby(lat, lng, radiusKm);
+      let result = null;
+
+      if (typeof window !== 'undefined' && window.location?.origin) {
+        try {
+          const query = new URLSearchParams({
+            lat: String(lat),
+            lng: String(lng),
+            radiusKm: String(radiusKm)
+          });
+          const apiRes = await fetch(`${window.location.origin}/api/nearby-healthcare?${query.toString()}`);
+          const contentType = apiRes.headers?.get('content-type') || '';
+          if (apiRes.ok && contentType.includes('application/json')) {
+            result = await apiRes.json();
+          }
+        } catch (apiErr) {
+          console.warn('Serverless /api/nearby-healthcare unavailable, using direct fallback:', apiErr.message);
+        }
+      }
+
+      if (!result) {
+        result = await searchGooglePlacesNearby(lat, lng, radiusKm);
+      }
 
       if (result.success && result.data && result.data.length > 0) {
         return {

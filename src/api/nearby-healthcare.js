@@ -14,8 +14,10 @@
 
 import { calculateHaversineDistance } from '../utils/hospitalRanking.js';
 
+const safeEnv = typeof process !== 'undefined' && process.env ? process.env : {};
+
 export const googlePlacesConfig = {
-  apiKey: process.env.GOOGLE_PLACES_API_KEY || process.env.GOOGLE_MAPS_API_KEY || 'AIzaSyBq9KmO_9uzUjXsWEmS1Ag5llWk5VNkWp8',
+  apiKey: safeEnv.GOOGLE_PLACES_API_KEY || safeEnv.GOOGLE_MAPS_API_KEY || 'AIzaSyBq9KmO_9uzUjXsWEmS1Ag5llWk5VNkWp8',
   baseUrl: 'https://places.googleapis.com/v1/places:searchNearby'
 };
 
